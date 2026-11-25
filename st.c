@@ -27,6 +27,14 @@
 //#include <SDL/SDL_ttf.h>
 
 #include "font.h"
+#ifdef MIYOOMINI
+#include "hdfont.h"
+#define CELL_W HDFONT_CELL_W
+#define CELL_H HDFONT_CELL_H
+#else
+#define CELL_W 6
+#define CELL_H 8
+#endif
 #include "keyboard.h"
 #include "msg_queue.h"
 
@@ -443,7 +451,42 @@ xcalloc(size_t nmemb, size_t size)
     return p;
 }
 
-#ifdef MIYOOMINI // TODO: rewrite in assember?
+#ifdef MIYOOMINI
+//	640x480x16 -> 640x480x32 with rotate180: the console, at full size
+static void convert_and_rotate(const uint16_t *restrict src, uint32_t *restrict dst)
+{
+    dst = dst + 640 * 480 - 1;
+    for (int i = 640 * 480; i > 0; i--) {
+        uint32_t pix = *src++;
+        *dst-- = ((pix & 0xF800) << 8) | ((pix & 0xE000) << 3) |
+                 ((pix & 0x07E0) << 5) | ((pix & 0x0600) >> 1) |
+                 ((pix & 0x001F) << 3) | ((pix & 0x001C) >> 2);
+    }
+}
+
+// The keyboard and the help (keyboard.c, 320x240) over it: drawn on a
+// surface filled with KB_KEY, every other pixel doubled and rotated.
+#define KB_KEY 0x0821
+static void overlay_upscale_and_rotate(const uint16_t *restrict src, uint32_t *restrict dst)
+{
+    uint32_t *end = dst + 640 * 480 - 1;
+    for (int y = 0; y < 240; y++) {
+        for (int x = 0; x < 320; x++) {
+            uint32_t pix = *src++;
+            if (pix == KB_KEY)
+                continue;
+            uint32_t d = ((pix & 0xF800) << 8) | ((pix & 0xE000) << 3) |
+                         ((pix & 0x07E0) << 5) | ((pix & 0x0600) >> 1) |
+                         ((pix & 0x001F) << 3) | ((pix & 0x001C) >> 2);
+            uint32_t *o = end - (y * 2) * 640 - x * 2;
+            o[0] = d;
+            o[-1] = d;
+            o[-640] = d;
+            o[-641] = d;
+        }
+    }
+}
+
 //	upscale 320x240x16 -> 640x480x32 with rotate180
 void upscale_and_rotate(uint32_t *restrict src, uint32_t *restrict dst)
 {
@@ -482,9 +525,10 @@ void xflip(void)
         return;
         //printf("flip\n");
 #ifdef MIYOOMINI
-    memcpy(screen2->pixels, xw.win->pixels, 320 * 240 * 2); // copy for keyboardMix
-    draw_keyboard(screen2);                                 // screen2(SW) = console + keyboard
-    upscale_and_rotate(screen2->pixels, screen->pixels);
+    convert_and_rotate(xw.win->pixels, screen->pixels);
+    SDL_FillRect(screen2, NULL, KB_KEY);
+    draw_keyboard(screen2); // keyboard or help, if shown
+    overlay_upscale_and_rotate(screen2->pixels, screen->pixels);
     SDL_Flip(screen);
 #else
     SDL_BlitSurface(xw.win, NULL, screen, NULL);
@@ -2349,8 +2393,8 @@ void sdlloadfonts(char *fontstr, int fontsize)
 	dc.font = TTF_OpenFont(fontstr, fontsize);
     fprintf(stderr, "%s\n", fontstr);*/
     //TTF_SizeUTF8(dc.font, "O", &xw.cw, &xw.ch);
-    xw.cw = 6;
-    xw.ch = 8;
+    xw.cw = CELL_W;
+    xw.ch = CELL_H;
 
     /*if(dc.ifont) TTF_CloseFont(dc.ifont);
 	dc.ifont = TTF_OpenFont(fontstr, fontsize);
@@ -2462,7 +2506,7 @@ void sdlinit(void)
     }
 #ifdef MIYOOMINI
     xw.win = SDL_CreateRGBSurface(SDL_SWSURFACE, xw.w, xw.h, 16, 0xF800, 0x7E0, 0x1F, 0);  // console screen
-    screen2 = SDL_CreateRGBSurface(SDL_SWSURFACE, xw.w, xw.h, 16, 0xF800, 0x7E0, 0x1F, 0); // for keyboardMix
+    screen2 = SDL_CreateRGBSurface(SDL_SWSURFACE, 320, 240, 16, 0xF800, 0x7E0, 0x1F, 0); // keyboard overlay
 #else
     xw.win = SDL_CreateRGBSurface(SDL_SWSURFACE, xw.w, xw.h, 16, screen->format->Rmask, screen->format->Gmask, screen->format->Bmask, screen->format->Amask);
 #endif
@@ -2582,8 +2626,14 @@ void xdraws(char *s, Glyph base, int x, int y, int charlen, int bytelen)
 			SDL_FreeSurface(text_surface);
 		}*/
         int xs = r.x;
+#ifdef MIYOOMINI
+        if (xw.win != NULL)
+            hd_draw_string(xw.win, s, xs, r.y, SDL_MapRGB(xw.win->format, fg->r, fg->g, fg->b),
+                           SDL_MapRGB(xw.win->format, bg->r, bg->g, bg->b));
+#else
         if (xw.win != NULL)
             draw_string(xw.win, s, xs, r.y, SDL_MapRGB(xw.win->format, fg->r, fg->g, fg->b));
+#endif
 
         /*while(*s) {
             draw_char(xw.win, *s, xs, r.y, SDL_MapRGB(xw.win->format, fg->r, fg->g, fg->b));
@@ -2593,7 +2643,7 @@ void xdraws(char *s, Glyph base, int x, int y, int charlen, int bytelen)
 
         if (base.mode & ATTR_UNDERLINE) {
             //r.y += TTF_FontAscent(font) + 1;
-            r.y += xw.ch;
+            r.y += xw.ch - 2;
             r.h = 1;
             if (xw.win != NULL)
                 SDL_FillRect(xw.win, &r, SDL_MapRGB(xw.win->format, fg->r, fg->g, fg->b));
@@ -3063,7 +3113,7 @@ int main(int argc, char *argv[])
 
 run:
     setlocale(LC_CTYPE, "");
-    tnew((initial_width - 2) / 6, (initial_height - 2) / 8);
+    tnew((initial_width - 2 * borderpx) / CELL_W, (initial_height - 2 * borderpx) / CELL_H);
     ttynew();
     sdlinit(); /* Must have TTY before cresize */
     init_keyboard();

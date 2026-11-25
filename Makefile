@@ -3,7 +3,7 @@
 
 include config.mk
 
-SRC = st.c keyboard.c font.c msg_queue.c
+SRC = st.c keyboard.c font.c hdfont.c msg_queue.c
 OBJ = ${SRC:.c=.o}
 
 all: options st 
